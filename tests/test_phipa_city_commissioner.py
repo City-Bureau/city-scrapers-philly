@@ -109,11 +109,27 @@ def test_time_notes(roosevelt_item, failed_item):
     assert failed_item["time_notes"] == TIME_NOTES_TBD
 
 
-def test_id(roosevelt_item):
+def test_id(roosevelt_item, failed_item):
     assert (
         roosevelt_item["id"]
-        == "phipa_city_commissioner/202611231200/x/city_commissioners_board_meetings"
+        == "phipa_city_commissioner/202611231100/x/city_commissioners_board_meetings"
     )
+    assert (
+        failed_item["id"]
+        == "phipa_city_commissioner/202611171100/x/city_commissioners_board_meetings"
+    )
+
+
+@freeze_time(FROZEN_TIME)
+def test_id_does_not_depend_on_agenda_time():
+    spider = PhipaCityCommissionerSpider()
+    agenda = _agenda_response(_agenda("phipa_city_commissioner_agenda.pdf"))
+    (parsed,) = spider._parse_agenda(agenda, _meeting("11-23-26"))
+    (unreadable,) = spider._parse_agenda(
+        _agenda_response(b"not a pdf"), _meeting("11-23-26")
+    )
+    assert parsed["start"] != unreadable["start"]
+    assert parsed["id"] == unreadable["id"]
 
 
 def test_status(roosevelt_item, city_hall_item):
@@ -134,6 +150,24 @@ def test_location(roosevelt_item, city_hall_item):
 
 def test_location_fallback(failed_item):
     assert failed_item["location"] == TBD
+
+
+@freeze_time(FROZEN_TIME)
+def test_location_without_date_line():
+    spider = PhipaCityCommissionerSpider()
+    spider._pdf_text = lambda body: (
+        "Public Meeting Agenda:\n"
+        "City Hall, Room 653 1400\n"
+        "John F. Kennedy Blvd.\n"
+        "Philadelphia, PA 19107\n"
+        "I. Call to Order\n"
+    )
+    (item,) = spider._parse_agenda(_agenda_response(b""), _meeting("11-23-26"))
+    assert item["start"] == datetime(2026, 11, 23, 0, 0)
+    assert item["location"] == {
+        "name": "City Hall, Room 653",
+        "address": "1400 John F. Kennedy Blvd., Philadelphia, PA 19107",
+    }
 
 
 def test_links(roosevelt_item, city_hall_item):

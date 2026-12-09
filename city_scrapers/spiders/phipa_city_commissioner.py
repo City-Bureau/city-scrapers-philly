@@ -1,6 +1,6 @@
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, time
 from io import BytesIO
 
 import scrapy
@@ -36,6 +36,8 @@ class PhipaCityCommissionerSpider(CityScrapersSpider):
     timezone = "America/New_York"
     base_url = "https://vote.phila.gov/resources-data/commissioner-meetings/commissioner-meetings/"  # noqa
     recent_agendas = 3
+    # Fixed time in meeting IDs, so a missing agenda time doesn't change them
+    id_time = time(11, 0)
 
     location_tbd = {"name": "TBD", "address": ""}
     time_notes_tbd = "Start time not available; please check the meeting agenda."
@@ -126,7 +128,7 @@ class PhipaCityCommissionerSpider(CityScrapersSpider):
             self.logger.warning("No start time found in agenda %s", response.url)
         self._record_agenda(meeting, has_time=bool(start))
 
-        location = self._parse_agenda_location(text[match.end() :] if match else "")
+        location = self._parse_agenda_location(text)
         if location:
             meeting["location"] = location
         else:
@@ -154,7 +156,8 @@ class PhipaCityCommissionerSpider(CityScrapersSpider):
 
     def _finalize(self, meeting):
         meeting["status"] = self._get_status(meeting)
-        meeting["id"] = self._get_id(meeting)
+        listed = datetime.combine(meeting["start"].date(), self.id_time)
+        meeting["id"] = self._get_id({**meeting, "start": listed})
         return meeting
 
     def _on_spider_closed(self, spider, reason):
@@ -231,10 +234,11 @@ class PhipaCityCommissionerSpider(CityScrapersSpider):
         return datetime.combine(start.date(), start_time)
 
     def _parse_agenda_location(self, text):
-        """Name and address between the date line and the first agenda item."""
+        """Name and address in the three lines above the first agenda item."""
         end = self.first_item_re.search(text)
-        block = " ".join(text[: end.start() if end else 500].split())
-        match = self.location_re.search(block)
+        header = text[: end.start() if end else None]
+        lines = [line.strip() for line in header.splitlines() if line.strip()]
+        match = self.location_re.search(" ".join(lines[-3:]))
         if not match:
             return None
         name = match.group("name").strip(" ,")
