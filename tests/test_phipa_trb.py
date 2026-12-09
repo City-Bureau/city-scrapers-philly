@@ -271,10 +271,6 @@ def test_board_links(board_item, upcoming_board_item):
             "title": "Tax Review Board agenda: L&I – December 7, 2023",
             "href": "https://www.phila.gov/media/20231129165610/TRB-agenda-20231207-LI.pdf",  # noqa
         },
-        {
-            "title": "Zoom Link",
-            "href": "https://us02web.zoom.us/j/88397207118?pwd=Nm9HVzRtczB2Vk12YkFFWitjbEhSUT09",  # noqa
-        },
         {"title": "Video", "href": VIDEO_URL},
     ]
     assert upcoming_board_item["links"][0] == {
@@ -284,13 +280,15 @@ def test_board_links(board_item, upcoming_board_item):
 
 
 def test_master_links(master_item):
-    assert master_item["links"] == [
-        {
-            "title": "Zoom Link",
-            "href": "https://us02web.zoom.us/j/88320834881?pwd=WFA3eG9hUGVVMEhyZWluYlNZbElhUT09",  # noqa
-        },
-        {"title": "Video", "href": VIDEO_URL},
-    ]
+    assert master_item["links"] == [{"title": "Video", "href": VIDEO_URL}]
+
+
+def test_zoom_links_only_in_description(items, current_items):
+    """Manager note (2026-12-09): Zoom links aren't attachments. They stay in
+    the description, which every hearing's joining details are part of."""
+    for item in items + current_items:
+        assert all("zoom.us" not in link["href"] for link in item["links"])
+    assert all("zoom.us/j/" in item["description"] for item in items)
 
 
 def test_every_meeting_links_the_recordings(items):
@@ -309,7 +307,7 @@ def test_agendas_only_on_board_hearings(items):
 def test_board_hearing_without_agenda(items):
     """Jan 18, 2024 has a Board hearing but no agenda on the page."""
     item = next(m for m in items if m["start"] == datetime(2024, 1, 18, 14, 0))
-    assert [link["title"] for link in item["links"]] == ["Zoom Link", "Video"]
+    assert [link["title"] for link in item["links"]] == ["Video"]
 
 
 def test_agenda_index(agendas):
@@ -326,19 +324,46 @@ def test_agenda_index(agendas):
 
 def test_event_without_location(current_items):
     """Current events have no "location" key, which used to raise
-    KeyError: 'location'. The Zoom link now comes from the description."""
+    KeyError: 'location'. Their Zoom details are in the description."""
     assert len(current_items) == 4
-    assert current_items[0]["links"] == [
-        {
-            "title": "Zoom Link",
-            "href": "https://us02web.zoom.us/j/89958841767?pwd=I8RLkpb0hyCnULAaNbOBB1ZE03C8W5.1",  # noqa
-        },
-        {"title": "Video", "href": VIDEO_URL},
-    ]
-    assert current_items[2]["links"] == [
-        {"title": "Zoom Link", "href": "https://us02web.zoom.us/j/111"},
-        {"title": "Video", "href": VIDEO_URL},
-    ]
+    assert current_items[0]["links"] == [{"title": "Video", "href": VIDEO_URL}]
+    assert "Location:" not in current_items[0]["description"]
+
+
+def test_location_zoom_link_added_to_description(calendar_payload):
+    """Apr 1, 2026: the location field has a different Zoom link from the
+    description. Both stay in the description so no way to join is lost."""
+    base = calendar_payload["items"][0]
+    item = current_item(
+        base,
+        "WATER REVENUE DEPARTMENTAL HEARINGS",
+        "2026-04-01T09:00:00-04:00",
+        "2026-04-01T11:00:00-04:00",
+        location="https://us02web.zoom.us/j/82698659043?pwd=abc",
+    )
+    with freeze_time("2026-12-05"):
+        (meeting,) = PhipaTrbSpider().parse(calendar_response({"items": [item]}))
+    assert meeting["description"].startswith(
+        "Melissa Andre is inviting you to a scheduled Zoom meeting."
+    )
+    assert meeting["description"].endswith(
+        "\n\nLocation: https://us02web.zoom.us/j/82698659043?pwd=abc"
+    )
+
+
+def test_location_only_event_gets_location_description(calendar_payload):
+    base = calendar_payload["items"][0]
+    item = current_item(
+        base,
+        "L&I Board Hearing",
+        "2026-12-03T14:00:00-05:00",
+        "2026-12-03T16:00:00-05:00",
+        description="",
+        location="https://us02web.zoom.us/j/222",
+    )
+    with freeze_time("2026-12-05"):
+        (meeting,) = PhipaTrbSpider().parse(calendar_response({"items": [item]}))
+    assert meeting["description"] == "Location: https://us02web.zoom.us/j/222"
 
 
 def test_agenda_goes_to_board_not_departmental(current_items):
@@ -375,10 +400,7 @@ def test_two_board_hearings_share_no_agenda(calendar_payload, agendas, caplog):
         meetings = list(
             PhipaTrbSpider().parse(calendar_response(payload), agendas=agendas)
         )
-    assert all(
-        [link["title"] for link in m["links"]] == ["Zoom Link", "Video"]
-        for m in meetings
-    )
+    assert all([link["title"] for link in m["links"]] == ["Video"] for m in meetings)
     assert "2 Board hearings on 2026-12-03" in caplog.text
 
 
@@ -396,6 +418,7 @@ def test_departmental_title_with_board_is_not_a_board_hearing(
                 "TAX REVIEW BOARD WATER (PWD) DEPARTMENTAL HEARINGS",
                 "2026-12-03T14:00:00-05:00",
                 "2026-12-03T16:00:00-05:00",
+                description="Join Zoom Meeting https://us02web.zoom.us/j/333",
             ),
             current_item(
                 base,
@@ -409,7 +432,7 @@ def test_departmental_title_with_board_is_not_a_board_hearing(
         departmental, board = PhipaTrbSpider().parse(
             calendar_response(payload), agendas=agendas
         )
-    assert [link["title"] for link in departmental["links"]] == ["Zoom Link", "Video"]
+    assert [link["title"] for link in departmental["links"]] == ["Video"]
     assert board["links"][0]["title"] == (
         "Tax Review Board agenda: L&I – December 3, 2026"
     )
@@ -434,6 +457,107 @@ def test_duplicate_entries_keep_latest(calendar_payload):
             meetings = list(PhipaTrbSpider().parse(calendar_response({"items": order})))
         assert len(meetings) == 1
         assert meetings[0]["description"] == "new copy"
+
+
+def zoom_item(base, summary, start, zoom_id, updated):
+    return current_item(
+        base,
+        summary,
+        start,
+        start.replace("09:00", "11:00").replace("13:00", "15:00"),
+        description=f"Join Zoom Meeting https://us02web.zoom.us/j/{zoom_id}",
+        updated=updated,
+    )
+
+
+def test_same_zoom_meeting_at_same_time_kept_once(calendar_payload):
+    """Apr 27, 2026 lists "REAL ESTATE DEPARTMENTAL HEARINGS" and a repost,
+    "... (Updated)", at 9 AM in the same Zoom meeting (manager note
+    2026-12-09: duplicate meetings). Only the newest copy is kept, and the
+    L&I hearing at the same time in another Zoom meeting stays."""
+    base = calendar_payload["items"][0]
+    start = "2026-04-27T09:00:00-04:00"
+    older = zoom_item(
+        base, "REAL ESTATE DEPARTMENTAL HEARINGS", start, "83366719704", "2026-03-24"
+    )
+    newer = zoom_item(
+        base,
+        "REAL ESTATE DEPARTMENTAL HEARINGS (Updated)",
+        start,
+        "83366719704",
+        "2026-04-22",
+    )
+    other = zoom_item(
+        base, "L&I DEPARTMENTAL HEARINGS", start, "83486745338", "2026-03-05"
+    )
+    for order in ([older, newer, other], [other, newer, older]):
+        with freeze_time("2026-12-05"):
+            meetings = list(PhipaTrbSpider().parse(calendar_response({"items": order})))
+        assert sorted((m["title"], m["description"][-11:]) for m in meetings) == [
+            ("L&I DEPARTMENTAL HEARINGS", "83486745338"),
+            ("REAL ESTATE DEPARTMENTAL HEARINGS", "83366719704"),
+        ]
+        assert len({m["id"] for m in meetings}) == 2
+
+
+def test_reworded_title_in_same_zoom_meeting_kept_once(calendar_payload):
+    """Mar 18, 2026 lists one Water hearing under two titles in one Zoom
+    meeting. The most recently updated title is kept."""
+    base = calendar_payload["items"][0]
+    start = "2026-03-18T09:00:00-04:00"
+    payload = {
+        "items": [
+            zoom_item(
+                base,
+                "WATER REVENUE/WATER DEPARTMENT DEPARTMENTAL HEARINGS",
+                start,
+                "84188252423",
+                "2026-02-26",
+            ),
+            zoom_item(
+                base,
+                "WATER REVENUE/DEPARTMENT- DEPARTMENTAL HEARINGS",
+                start,
+                "84188252423",
+                "2026-03-24",
+            ),
+        ]
+    }
+    with freeze_time("2026-12-05"):
+        meetings = list(PhipaTrbSpider().parse(calendar_response(payload)))
+    assert [m["title"] for m in meetings] == [
+        "WATER REVENUE/DEPARTMENT- DEPARTMENTAL HEARINGS"
+    ]
+
+
+def test_morning_and_afternoon_sessions_both_kept(calendar_payload):
+    """Feb 9, 2026 has two "L&I DEPARTMENTAL HEARINGS", at 9 AM and 1 PM in
+    different Zoom meetings. They are separate hearings, not duplicates."""
+    base = calendar_payload["items"][0]
+    payload = {
+        "items": [
+            zoom_item(
+                base,
+                "L&I DEPARTMENTAL HEARINGS",
+                "2026-02-09T09:00:00-05:00",
+                "81984306223",
+                "2026-01-20",
+            ),
+            zoom_item(
+                base,
+                "L&I DEPARTMENTAL HEARINGS",
+                "2026-02-09T13:00:00-05:00",
+                "89096558039",
+                "2026-01-20",
+            ),
+        ]
+    }
+    with freeze_time("2026-12-05"):
+        meetings = list(PhipaTrbSpider().parse(calendar_response(payload)))
+    assert [m["start"] for m in meetings] == [
+        datetime(2026, 2, 9, 9, 0),
+        datetime(2026, 2, 9, 13, 0),
+    ]
 
 
 def test_empty_calendar_logs(caplog):

@@ -71,7 +71,9 @@ class PhipaTrbSpider(CityScrapersSpider):
     OTHER_AGENCY_TITLE_RE = re.compile(
         r"\b(code violations?|red light|speed camera)\b", re.IGNORECASE
     )
-    ZOOM_URL_RE = re.compile(r"https://[\w.]*zoom\.us/j/[^\s<>\"']+")
+    ZOOM_ID_RE = re.compile(r"zoom\.us/j/(\d+)")
+    # A reposted event's title can end in "(Updated)".
+    UPDATED_TITLE_RE = re.compile(r"\s*\(updated\)", re.IGNORECASE)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -184,7 +186,7 @@ class PhipaTrbSpider(CityScrapersSpider):
         items = board_items
 
         meetings = self._dedupe(
-            (meeting, item.get("updated") or "")
+            (meeting, item.get("updated") or "", self._zoom_id(item))
             for item in items
             for meeting in [self._parse_item(item)]
             if meeting
@@ -207,24 +209,35 @@ class PhipaTrbSpider(CityScrapersSpider):
             all_day="date" in item["start"],
             time_notes="",
             location=self.location,
-            links=[],
+            # Zoom links stay in the description, not in the attachments.
+            links=[self.video_link],
             source=self.source_url,
         )
-        meeting["links"] = self._parse_links(item, meeting["description"])
         meeting["status"] = self._parse_status(item, meeting)
         meeting["id"] = self._get_id(meeting)
         return meeting
 
-    def _dedupe(self, meetings_with_updated):
-        """The calendar sometimes holds the same hearing twice (same title,
-        start and Zoom link). Keep one meeting per id, the most recently
-        updated entry, so the output never depends on the API's order."""
-        kept = {}
-        for meeting, updated in meetings_with_updated:
-            current = kept.get(meeting["id"])
-            if current is None or updated > current[1]:
-                kept[meeting["id"]] = (meeting, updated)
-        return [meeting for meeting, _ in kept.values()]
+    def _dedupe(self, entries):
+        """The calendar sometimes holds one hearing twice: with the same title
+        and start, or at the same start in the same Zoom meeting under a
+        reworded title ("REAL ESTATE DEPARTMENTAL HEARINGS" and "... (Updated)").
+        Keep the most recently updated entry, so the output never depends on
+        the API's order. Entries are (meeting, updated, zoom_id) tuples."""
+        entries = list(entries)
+        newest_first = sorted(
+            range(len(entries)), key=lambda i: entries[i][1], reverse=True
+        )
+        seen, kept = set(), set()
+        for index in newest_first:
+            meeting, _, zoom_id = entries[index]
+            keys = {meeting["id"]}
+            if zoom_id:
+                keys.add((meeting["start"], zoom_id))
+            if keys & seen:
+                continue
+            seen |= keys
+            kept.add(index)
+        return [entries[i][0] for i in range(len(entries)) if i in kept]
 
     def _attach_agendas(self, meetings, agendas):
         """Give each agenda to the one Board hearing held on its date. Two
@@ -248,16 +261,24 @@ class PhipaTrbSpider(CityScrapersSpider):
                 )
 
     def _parse_title(self, item):
-        return " ".join((item.get("summary") or "").split())
+        title = self.UPDATED_TITLE_RE.sub("", item.get("summary") or "")
+        return " ".join(title.split())
 
     def _parse_description(self, item):
         """Descriptions are plain text or HTML. Each line becomes its own
-        paragraph, separated by one empty line. An event with no description
-        gets a sentence on how to attend, since the location is "Virtual"."""
+        paragraph, separated by one empty line. The location field (a Zoom
+        link) is added when the description doesn't already include it, so no
+        way to join is lost. An event with neither gets a sentence on how to
+        attend, since the location is "Virtual"."""
         description = item.get("description") or ""
-        text = BeautifulSoup(description, "html.parser").get_text(separator="\n")
-        lines = [line.strip() for line in text.splitlines()]
-        return "\n\n".join(line for line in lines if line) or self.no_description_text
+        text = description
+        if "<" in description:
+            text = BeautifulSoup(description, "html.parser").get_text(separator="\n")
+        lines = [line.strip() for line in text.splitlines() if line.strip()]
+        location = " ".join((item.get("location") or "").split())
+        if location and location.split("?")[0] not in text:
+            lines.append(f"Location: {location}")
+        return "\n\n".join(lines) or self.no_description_text
 
     def _parse_datetime(self, datetime_dict):
         """Parse a Google Calendar date or dateTime into a naive datetime in
@@ -283,14 +304,14 @@ class PhipaTrbSpider(CityScrapersSpider):
             return CANCELLED
         return self._get_status(meeting)
 
-    def _parse_links(self, item, description):
-        """The Zoom join link (from the location field or, when the event has
-        no location, from its description), then the recordings playlist."""
-        match = self.ZOOM_URL_RE.search(
-            item.get("location") or ""
-        ) or self.ZOOM_URL_RE.search(description)
-        links = [{"title": "Zoom Link", "href": match.group(0)}] if match else []
-        return links + [self.video_link]
+    def _zoom_id(self, item):
+        """The Zoom meeting number, e.g. "86210241751", from the description
+        or, failing that, the location field."""
+        for text in (item.get("description"), item.get("location")):
+            match = self.ZOOM_ID_RE.search(text or "")
+            if match:
+                return match.group(1)
+        return None
 
     def _request_failed(self, failure):
         """Called after Scrapy's retries are used up."""
