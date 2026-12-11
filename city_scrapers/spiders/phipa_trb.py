@@ -81,6 +81,7 @@ class PhipaTrbSpider(CityScrapersSpider):
     )
     ZOOM_ID_RE = re.compile(r"zoom\.us/j/(\d+)")
     WEB_URL_RE = re.compile(r"https?://")
+    URL_RE = re.compile(r"https?://\S+")
     # A reposted event's title can end in "(Updated)" or similar.
     UPDATED_TITLE_RE = re.compile(r"\s*\((updated|revised|amended)\)", re.IGNORECASE)
 
@@ -345,11 +346,20 @@ class PhipaTrbSpider(CityScrapersSpider):
             text = soup.get_text(separator="\n")
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         location = " ".join((item.get("location") or "").split())
-        # Compare the whole URL: the location's copy may carry the passcode
-        # ("?pwd=...") that the description's copy lacks.
-        if location and location not in text:
+        if location and self._adds_to(location, text):
             lines.append(f"Location: {location}")
         return "\n\n".join(lines) or self.no_description_text
+
+    def _adds_to(self, location, text):
+        """Whether the location field holds something the description lacks.
+        Each URL is compared whole, since the location's copy may carry the
+        passcode ("?pwd=...") that the description's copy lacks. Text around
+        the URLs ("Meeting ID: ...") doesn't count, as the description repeats
+        it in its own layout."""
+        urls = self.URL_RE.findall(location)
+        if urls:
+            return any(url not in text for url in urls)
+        return location not in text
 
     def _parse_datetime(self, datetime_dict):
         """Parse a Google Calendar date or dateTime into a naive datetime in

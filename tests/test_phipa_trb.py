@@ -406,6 +406,25 @@ def test_location_with_passcode_added_to_description(calendar_payload):
     )
 
 
+def test_location_already_in_description_not_repeated(calendar_payload):
+    """Mar 16, 2026: the location field has the Zoom link plus "Meeting ID:
+    ... Passcode: ...", and the description already has that link. Nothing
+    is added, so the link isn't listed twice."""
+    base = calendar_payload["items"][0]
+    url = "https://us02web.zoom.us/j/87682968429?pwd=j2hD.1"
+    item = current_item(
+        base,
+        "OOPA DEPARTMENTAL HEARINGS",
+        "2026-03-16T13:00:00-04:00",
+        "2026-03-16T15:00:00-04:00",
+        description=f"Join Zoom Meeting\n{url}\nMeeting ID: 876 8296 8429",
+        location=f"{url} Meeting ID: 876 8296 8429 Passcode: 825849",
+    )
+    with freeze_time("2026-12-05"):
+        (meeting,) = PhipaTrbSpider().parse(calendar_response({"items": [item]}))
+    assert "Location:" not in meeting["description"]
+
+
 def test_agenda_goes_to_board_not_departmental(current_items):
     departmental, board = current_items[0], current_items[1]
     assert all("agenda" not in link["title"] for link in departmental["links"])
