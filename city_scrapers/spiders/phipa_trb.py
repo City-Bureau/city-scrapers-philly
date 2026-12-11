@@ -10,6 +10,7 @@ from city_scrapers_core.spiders import CityScrapersSpider
 from dateutil.relativedelta import relativedelta
 from scrapy import Request, signals
 from twisted.python.failure import Failure
+from w3lib.url import add_or_replace_parameter
 
 
 class PhipaTrbSourceError(Exception):
@@ -79,6 +80,7 @@ class PhipaTrbSpider(CityScrapersSpider):
         r"\b(code violations?|red light|speed camera)\b", re.IGNORECASE
     )
     ZOOM_ID_RE = re.compile(r"zoom\.us/j/(\d+)")
+    WEB_URL_RE = re.compile(r"https?://")
     # A reposted event's title can end in "(Updated)" or similar.
     UPDATED_TITLE_RE = re.compile(r"\s*\((updated|revised|amended)\)", re.IGNORECASE)
 
@@ -163,19 +165,30 @@ class PhipaTrbSpider(CityScrapersSpider):
             self.logger.warning("Could not parse agenda date %r: %s", title, exc)
             return None
 
-    def parse(self, response, agendas=None):
-        """Parse the Google Calendar API response into meetings."""
+    def parse(self, response, agendas=None, items=None):
+        """Parse the Google Calendar API response into meetings. When the
+        calendar has more events than one page holds, the next page is
+        requested with the events read so far, and meetings are only yielded
+        after the last page. A page that fails then yields nothing, so the
+        run keeps the previous feed instead of publishing the missing
+        upcoming hearings as cancelled."""
         data = response.json()
         if "error" in data:
             self._failed_requests += 1
             self.logger.error("Google Calendar API error: %s", data["error"])
             return
-        if data.get("nextPageToken"):
-            self.logger.warning(
-                "Google Calendar returned more events than maxResults; "
-                "later events were not scraped"
+        items = (items or []) + [
+            item for item in data.get("items", []) if "start" in item
+        ]
+        page_token = data.get("nextPageToken")
+        if page_token:
+            yield Request(
+                add_or_replace_parameter(response.url, "pageToken", page_token),
+                callback=self.parse,
+                errback=self._request_failed,
+                cb_kwargs={"agendas": agendas, "items": items},
             )
-        items = [item for item in data.get("items", []) if "start" in item]
+            return
         if not items:
             self.logger.warning("No calendar events found at %s", response.url)
             return
@@ -285,13 +298,17 @@ class PhipaTrbSpider(CityScrapersSpider):
     def _match_agenda(self, agenda_title, candidates):
         """Return the one candidate that best matches the agenda's title, or
         None on a tie. A shared case type ("L&I", "Water Revenue") counts most;
-        "board" in the hearing's title breaks the rest."""
+        "board" in the hearing's title breaks the rest. When the agenda names a
+        case type, a hearing that shares none can't win on "board" alone: a
+        Water Revenue agenda never goes to "L&I Board Hearing"."""
         if len(candidates) == 1:
             return candidates[0]
         agenda_types = self._case_types(agenda_title)
 
         def score(meeting):
             shared = len(agenda_types & self._case_types(meeting["title"]))
+            if agenda_types and not shared:
+                return 0
             return shared * 2 + bool(self.BOARD_TITLE_RE.search(meeting["title"]))
 
         scores = sorted((score(m), i) for i, m in enumerate(candidates))
@@ -318,10 +335,19 @@ class PhipaTrbSpider(CityScrapersSpider):
         description = item.get("description") or ""
         text = description
         if "<" in description:
-            text = BeautifulSoup(description, "html.parser").get_text(separator="\n")
+            soup = BeautifulSoup(description, "html.parser")
+            # get_text() keeps only a link's label, so "Join Zoom Meeting"
+            # would lose its URL. Write the URL after a label that has none.
+            for anchor in soup.find_all("a", href=self.WEB_URL_RE):
+                label = anchor.get_text()
+                if not self.WEB_URL_RE.search(label):
+                    anchor.replace_with(f"{label} ({anchor['href']})")
+            text = soup.get_text(separator="\n")
         lines = [line.strip() for line in text.splitlines() if line.strip()]
         location = " ".join((item.get("location") or "").split())
-        if location and location.split("?")[0] not in text:
+        # Compare the whole URL: the location's copy may carry the passcode
+        # ("?pwd=...") that the description's copy lacks.
+        if location and location not in text:
             lines.append(f"Location: {location}")
         return "\n\n".join(lines) or self.no_description_text
 

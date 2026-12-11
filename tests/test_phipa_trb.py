@@ -4,6 +4,7 @@ import re
 from datetime import datetime
 from os.path import dirname, join
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 from city_scrapers_core.constants import BOARD, CANCELLED, PASSED, TENTATIVE
@@ -365,6 +366,46 @@ def test_location_only_event_gets_location_description(calendar_payload):
     assert meeting["description"] == "Location: https://us02web.zoom.us/j/222"
 
 
+def test_html_link_label_keeps_its_url(calendar_payload):
+    """An HTML link labelled "Join Zoom Meeting" keeps its URL in the
+    description, so the way to join isn't lost when HTML becomes text."""
+    base = calendar_payload["items"][0]
+    item = current_item(
+        base,
+        "L&I Board Hearing",
+        "2026-12-03T14:00:00-05:00",
+        "2026-12-03T16:00:00-05:00",
+        description='<p><a href="https://us02web.zoom.us/j/777?pwd=x">'
+        "Join Zoom Meeting</a></p>",
+    )
+    with freeze_time("2026-12-05"):
+        (meeting,) = PhipaTrbSpider().parse(calendar_response({"items": [item]}))
+    assert meeting["description"] == (
+        "Join Zoom Meeting (https://us02web.zoom.us/j/777?pwd=x)"
+    )
+
+
+def test_location_with_passcode_added_to_description(calendar_payload):
+    """The description has the Zoom link without its passcode and the
+    location field has it with "?pwd=". The location is still added, so the
+    passcode isn't lost."""
+    base = calendar_payload["items"][0]
+    item = current_item(
+        base,
+        "L&I Board Hearing",
+        "2026-12-03T14:00:00-05:00",
+        "2026-12-03T16:00:00-05:00",
+        description="Join Zoom Meeting https://us02web.zoom.us/j/888",
+        location="https://us02web.zoom.us/j/888?pwd=abc",
+    )
+    with freeze_time("2026-12-05"):
+        (meeting,) = PhipaTrbSpider().parse(calendar_response({"items": [item]}))
+    assert meeting["description"] == (
+        "Join Zoom Meeting https://us02web.zoom.us/j/888\n\n"
+        "Location: https://us02web.zoom.us/j/888?pwd=abc"
+    )
+
+
 def test_agenda_goes_to_board_not_departmental(current_items):
     departmental, board = current_items[0], current_items[1]
     assert all("agenda" not in link["title"] for link in departmental["links"])
@@ -450,6 +491,38 @@ def test_no_clear_match_leaves_agenda_off(calendar_payload, agendas, caplog):
         "No clear hearing for agenda 'Tax Review Board agenda: Water Revenue – "
         "January 28, 2025' among 2 on 2025-01-28"
     ) in caplog.text
+
+
+def test_board_alone_does_not_win_agenda(calendar_payload, agendas, caplog):
+    """The Dec 10, 2026 agenda is for Water Revenue/Water Department. If
+    that date had only "L&I Board Hearing" and "Refuse Hearing", neither
+    shares its case type, so "board" alone must not hand it to L&I."""
+    base = calendar_payload["items"][0]
+    payload = {
+        "items": [
+            current_item(
+                base,
+                "L&I Board Hearing",
+                "2026-12-10T09:00:00-05:00",
+                "2026-12-10T11:00:00-05:00",
+                description="Join Zoom Meeting https://us02web.zoom.us/j/333",
+            ),
+            current_item(
+                base,
+                "Refuse Hearing",
+                "2026-12-10T14:00:00-05:00",
+                "2026-12-10T16:00:00-05:00",
+            ),
+        ]
+    }
+    with freeze_time("2026-12-05"):
+        meetings = list(
+            PhipaTrbSpider().parse(calendar_response(payload), agendas=agendas)
+        )
+    assert all(m["links"] == [] for m in meetings)
+    assert "No clear hearing for agenda 'Tax Review Board agenda: Water " in (
+        caplog.text
+    )
 
 
 def test_departmental_title_with_board_is_not_a_board_hearing(
@@ -646,6 +719,41 @@ def test_api_error_logs(caplog):
     assert list(spider.parse(calendar_response(payload))) == []
     assert "Google Calendar API error" in caplog.text
     assert spider._failed_requests == 1
+
+
+def test_next_page_requested_before_yielding(calendar_payload):
+    """When Google has more events than one page holds, the spider asks for
+    the next page and yields no meetings yet, carrying the events read so
+    far. The last page yields the meetings from every page."""
+    spider = PhipaTrbSpider()
+    first, second = calendar_payload["items"][:5], calendar_payload["items"][5:]
+    with freeze_time("2024-02-02"):
+        (request,) = spider.parse(
+            calendar_response({"items": first, "nextPageToken": "abc"}), agendas={}
+        )
+        # Same query as the first page, plus the page token.
+        query = parse_qs(urlparse(request.url).query)
+        assert query == {**parse_qs(urlparse(CALENDAR_URL).query), "pageToken": ["abc"]}
+        assert request.callback == spider.parse
+        assert request.errback == spider._request_failed
+        assert request.cb_kwargs == {"agendas": {}, "items": first}
+        meetings = list(
+            spider.parse(calendar_response({"items": second}), **request.cb_kwargs)
+        )
+    single = list(PhipaTrbSpider().parse(calendar_response(calendar_payload)))
+    assert len(meetings) == len(single) == 60
+
+
+def test_failed_next_page_yields_no_meetings(calendar_payload, caplog):
+    """A next page that returns an error yields nothing, so the run keeps
+    the previous feed instead of publishing the missing upcoming hearings as
+    cancelled."""
+    spider = PhipaTrbSpider()
+    payload = {"error": {"code": 500, "message": "Backend Error"}}
+    items = calendar_payload["items"]
+    assert list(spider.parse(calendar_response(payload), items=items)) == []
+    assert spider._failed_requests == 1
+    assert "Google Calendar API error" in caplog.text
 
 
 def spider_with_key():
