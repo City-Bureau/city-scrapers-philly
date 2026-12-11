@@ -42,12 +42,6 @@ class PhipaTrbSpider(CityScrapersSpider):
         "Hearings are held online. See the hearing agenda or "
         "https://www.phila.gov/departments/tax-review-board/ for how to attend."
     )
-    # The board's page links this one playlist of hearing recordings; it
-    # can't be matched to single hearings, so every meeting links it.
-    video_link = {
-        "title": "Video",
-        "href": "https://www.youtube.com/playlist?list=PL3PO7BmRkHlisZLB4SXeHH18313DuWSJd",  # noqa
-    }
 
     lookback = relativedelta(years=3)
     lookahead = relativedelta(years=1)
@@ -58,13 +52,26 @@ class PhipaTrbSpider(CityScrapersSpider):
         r"November|December)\s+(\d{1,2}),?\s+(\d{4})(?!\d)",
         re.IGNORECASE,
     )
-    # Agendas only cover the full Board's session ("L&I Board Hearing",
-    # "FULL BOARD L&I HEARINGS", "Tax Review Board- L&I"), never the
-    # Departmental or Master hearings held the same day.
+    # Agendas cover the Board's public session, never the Departmental or
+    # Master hearings held the same day, even when their title names the
+    # board ("TAX REVIEW BOARD WATER (PWD) DEPARTMENTAL HEARINGS").
+    NO_AGENDA_TITLE_RE = re.compile(r"\b(departmental|master)\b", re.IGNORECASE)
     BOARD_TITLE_RE = re.compile(r"\bboard\b", re.IGNORECASE)
-    # "TAX REVIEW BOARD WATER (PWD) DEPARTMENTAL HEARINGS" names the board but
-    # is a hearing officer's session, not the full Board's.
-    NOT_BOARD_TITLE_RE = re.compile(r"\b(departmental|master)\b", re.IGNORECASE)
+    # Case types named in agenda and hearing titles, used to pick the hearing
+    # an agenda belongs to when a date has several: "Tax Review Board agenda:
+    # Water Revenue/Water Department – December 10, 2026" matches "Water
+    # Revenue/ Water Department Hearings".
+    CASE_TYPE_RES = {
+        "l&i": re.compile(r"\bl\s*&\s*i\b", re.IGNORECASE),
+        "real estate": re.compile(r"\breal\s+estate\b", re.IGNORECASE),
+        "oopa": re.compile(r"\boopa\b", re.IGNORECASE),
+        "refuse": re.compile(r"\brefuse\b", re.IGNORECASE),
+        "streets": re.compile(r"\bstreets\b", re.IGNORECASE),
+        "water revenue": re.compile(r"\b(water\s+revenue|wrb)\b", re.IGNORECASE),
+        "water department": re.compile(
+            r"\b(water\s+dep(artmen)?t\b|water\s+\(pwd\)|pwd\b)", re.IGNORECASE
+        ),
+    }
     # The board's calendar also holds the Office of Administrative Review's
     # code violation and red light/speed camera appeal hearings. They aren't
     # Tax Review Board meetings, so they are skipped.
@@ -72,8 +79,8 @@ class PhipaTrbSpider(CityScrapersSpider):
         r"\b(code violations?|red light|speed camera)\b", re.IGNORECASE
     )
     ZOOM_ID_RE = re.compile(r"zoom\.us/j/(\d+)")
-    # A reposted event's title can end in "(Updated)".
-    UPDATED_TITLE_RE = re.compile(r"\s*\(updated\)", re.IGNORECASE)
+    # A reposted event's title can end in "(Updated)" or similar.
+    UPDATED_TITLE_RE = re.compile(r"\s*\((updated|revised|amended)\)", re.IGNORECASE)
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -186,7 +193,14 @@ class PhipaTrbSpider(CityScrapersSpider):
         items = board_items
 
         meetings = self._dedupe(
-            (meeting, item.get("updated") or "", self._zoom_id(item))
+            (
+                meeting,
+                (
+                    bool(self.UPDATED_TITLE_RE.search(item.get("summary") or "")),
+                    item.get("updated") or "",
+                ),
+                self._zoom_id(item),
+            )
             for item in items
             for meeting in [self._parse_item(item)]
             if meeting
@@ -209,8 +223,9 @@ class PhipaTrbSpider(CityScrapersSpider):
             all_day="date" in item["start"],
             time_notes="",
             location=self.location,
-            # Zoom links stay in the description, not in the attachments.
-            links=[self.video_link],
+            # Only agendas are attached (see _attach_agendas). Zoom links stay
+            # in the description.
+            links=[],
             source=self.source_url,
         )
         meeting["status"] = self._parse_status(item, meeting)
@@ -221,8 +236,9 @@ class PhipaTrbSpider(CityScrapersSpider):
         """The calendar sometimes holds one hearing twice: with the same title
         and start, or at the same start in the same Zoom meeting under a
         reworded title ("REAL ESTATE DEPARTMENTAL HEARINGS" and "... (Updated)").
-        Keep the most recently updated entry, so the output never depends on
-        the API's order. Entries are (meeting, updated, zoom_id) tuples."""
+        Keep the entry whose title marks it as the update ("(Updated)"), or
+        else the most recently updated one, so the output never depends on the
+        API's order. Entries are (meeting, (marked, updated), zoom_id) tuples."""
         entries = list(entries)
         newest_first = sorted(
             range(len(entries)), key=lambda i: entries[i][1], reverse=True
@@ -240,25 +256,54 @@ class PhipaTrbSpider(CityScrapersSpider):
         return [entries[i][0] for i in range(len(entries)) if i in kept]
 
     def _attach_agendas(self, meetings, agendas):
-        """Give each agenda to the one Board hearing held on its date. Two
-        Board hearings on one date can't both take it, so the agenda is left
-        off and a warning logged."""
-        board_by_date = defaultdict(list)
+        """Give each agenda to a hearing held on its date. Departmental and
+        Master hearings never take one. With one hearing left on the date, it
+        takes the agenda; with several, the one whose title best matches the
+        agenda's case types does. When none matches clearly, the agenda is left
+        off and a warning names it."""
+        by_date = defaultdict(list)
         for meeting in meetings:
-            if self.BOARD_TITLE_RE.search(
-                meeting["title"]
-            ) and not self.NOT_BOARD_TITLE_RE.search(meeting["title"]):
-                board_by_date[meeting["start"].date()].append(meeting)
+            if not self.NO_AGENDA_TITLE_RE.search(meeting["title"]):
+                by_date[meeting["start"].date()].append(meeting)
         for agenda_date, links in agendas.items():
-            candidates = board_by_date.get(agenda_date, [])
-            if len(candidates) == 1:
-                candidates[0]["links"] = links + candidates[0]["links"]
-            elif len(candidates) > 1:
-                self.logger.warning(
-                    "%d Board hearings on %s; not attaching its agenda to any",
-                    len(candidates),
-                    agenda_date,
-                )
+            candidates = by_date.get(agenda_date, [])
+            if not candidates:
+                continue
+            for link in links:
+                meeting = self._match_agenda(link["title"], candidates)
+                if meeting is None:
+                    self.logger.warning(
+                        "No clear hearing for agenda %r among %d on %s; "
+                        "not attaching it",
+                        link["title"],
+                        len(candidates),
+                        agenda_date,
+                    )
+                    continue
+                meeting["links"] = [link] + meeting["links"]
+
+    def _match_agenda(self, agenda_title, candidates):
+        """Return the one candidate that best matches the agenda's title, or
+        None on a tie. A shared case type ("L&I", "Water Revenue") counts most;
+        "board" in the hearing's title breaks the rest."""
+        if len(candidates) == 1:
+            return candidates[0]
+        agenda_types = self._case_types(agenda_title)
+
+        def score(meeting):
+            shared = len(agenda_types & self._case_types(meeting["title"]))
+            return shared * 2 + bool(self.BOARD_TITLE_RE.search(meeting["title"]))
+
+        scores = sorted((score(m), i) for i, m in enumerate(candidates))
+        best, index = scores[-1]
+        if best == 0 or scores[-2][0] == best:
+            return None
+        return candidates[index]
+
+    def _case_types(self, title):
+        return {
+            name for name, regex in self.CASE_TYPE_RES.items() if regex.search(title)
+        }
 
     def _parse_title(self, item):
         title = self.UPDATED_TITLE_RE.sub("", item.get("summary") or "")
