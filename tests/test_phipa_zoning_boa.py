@@ -365,9 +365,10 @@ def test_untitled_videos_skipped():
     assert errors == []
 
 
-def _run_with_errors(spider, respond):
-    errors = _errors(spider)
+def _run_with_errors(respond, api_key="test-key"):
     with freeze_time(FREEZE_DATE):
+        spider = _spider(api_key)
+        errors = _errors(spider)
         requests, meetings = _crawl(spider, respond)
         spider._on_spider_closed(spider, "finished")
     return requests, meetings, errors
@@ -383,7 +384,7 @@ def _fail_host(host):
 
 
 def test_appeals_request_failure_reported():
-    requests, meetings, errors = _run_with_errors(_spider(), _fail_host("carto"))
+    requests, meetings, errors = _run_with_errors(_fail_host("carto"))
     assert len(requests) == 1 and meetings == []
     assert len(errors) == 1
     message = str(errors[0])
@@ -393,7 +394,7 @@ def test_appeals_request_failure_reported():
 
 
 def test_documents_request_failure_reported():
-    _, meetings, errors = _run_with_errors(_spider(), _fail_host("quickbase"))
+    _, meetings, errors = _run_with_errors(_fail_host("quickbase"))
     # Meetings and videos are still yielded, without documents
     assert len(meetings) == 75
     assert not any(DOCS_BASE in link["href"] for m in meetings for link in m["links"])
@@ -403,7 +404,7 @@ def test_documents_request_failure_reported():
 
 
 def test_youtube_request_failure_reported():
-    _, meetings, errors = _run_with_errors(_spider(), _fail_host("googleapis"))
+    _, meetings, errors = _run_with_errors(_fail_host("googleapis"))
     assert len(meetings) == 75
     assert _video_links(_find(meetings, "2026-10-28 15:30")) == []
     assert len(errors) == 1
@@ -414,9 +415,7 @@ def test_youtube_request_failure_reported():
 
 
 def test_missing_api_key_reported():
-    requests, meetings, errors = _run_with_errors(
-        _spider(api_key=None), _fixture_response
-    )
+    requests, meetings, errors = _run_with_errors(_fixture_response, api_key=None)
     assert not any("googleapis.com" in r.url for r in requests)
     assert len(meetings) == 75
     assert len(errors) == 1
@@ -441,14 +440,14 @@ def test_unreadable_responses_reported(host, body, problem):
             return TextResponse(url=request.url, body=body.encode(), encoding="utf-8")
         return _fixture_response(request)
 
-    _, _, errors = _run_with_errors(_spider(), respond)
+    _, _, errors = _run_with_errors(respond)
     assert len(errors) == 1
     assert problem in str(errors[0])
 
 
 def test_no_dated_videos_reported():
     page = {"items": [_video("ZBA Hearing", "nodate", "2026-10-29T17:00:00Z")]}
-    _, meetings, errors = _run_with_errors(_spider(), _youtube_responder([page]))
+    _, meetings, errors = _run_with_errors(_youtube_responder([page]))
     assert len(meetings) == 75
     assert len(errors) == 1
     assert "no dated videos found in the YouTube playlist" in str(errors[0])
