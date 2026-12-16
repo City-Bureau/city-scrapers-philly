@@ -25,9 +25,7 @@ def _detail_html(entry_docs):
 SEPTA Board Room, 1234 Market Street, Mezzanine Level, Philadelphia, PA 19107<br />
 Open to the public<br /></p>
 <p class="entry-docs">{entry_docs}</p>
-</div></article></body></html>""".encode(
-        "utf-8"
-    )
+</div></article></body></html>""".encode("utf-8")
 
 
 MULTI_EXT_DOCS = (
