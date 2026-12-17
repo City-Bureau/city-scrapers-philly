@@ -9,7 +9,9 @@ env:
   AUTOTHROTTLE_START_DELAY: 1.5
   AUTOTHROTTLE_TARGET_CONCURRENCY: 3.0
   # GOOGLE_CLOUD_API_KEY is needed by phipa_boe for the 'validate output' step
-  GOOGLE_CLOUD_API_KEY: ${{ secrets.GOOGLE_CLOUD_API_KEY }} 
+  GOOGLE_CLOUD_API_KEY: ${{ secrets.GOOGLE_CLOUD_API_KEY }}
+  # YOUTUBE_API_KEY is needed by phipa_zoning_boa for hearing video links
+  YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
 
 jobs:
   check:
