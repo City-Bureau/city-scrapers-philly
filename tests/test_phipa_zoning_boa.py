@@ -1,3 +1,4 @@
+import importlib
 import json
 from datetime import date, datetime
 from os.path import dirname, join
@@ -9,9 +10,11 @@ from city_scrapers_core.utils import file_response
 from freezegun import freeze_time
 from scrapy import Request, signals
 from scrapy.http import TextResponse
+from scrapy.utils.project import get_project_settings
 from scrapy.utils.test import get_crawler
 from twisted.python.failure import Failure
 
+import city_scrapers.settings.base as base_settings
 from city_scrapers.spiders.phipa_zoning_boa import PhipaZoningBoaSpider
 
 FILES_DIR = join(dirname(__file__), "files")
@@ -120,6 +123,18 @@ def test_requests(crawl):
     youtube = crawl[1][2]
     assert youtube.headers["X-Goog-Api-Key"] == b"test-key"
     assert "test-key" not in youtube.url
+
+
+def test_youtube_api_key_read_from_environment(monkeypatch):
+    monkeypatch.setenv("SCRAPY_SETTINGS_MODULE", "city_scrapers.settings.base")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "env-key")
+    try:
+        # Settings read the environment on import
+        importlib.reload(base_settings)
+        assert get_project_settings().get("YOUTUBE_API_KEY") == "env-key"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(base_settings)
 
 
 def test_no_problems(crawl):
