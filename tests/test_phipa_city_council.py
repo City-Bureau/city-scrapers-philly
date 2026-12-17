@@ -393,7 +393,7 @@ def test_year_requests_have_errback(spider):
     response = file_response(FIXTURE, url=CALENDAR_URL)
     with freeze_time("2026-11-30"):
         requests = list(spider.parse(response))
-    assert len(requests) == 3  # 2024, 2025 and 2026
+    assert len(requests) == 4  # 2024, 2025, 2026 and Next Year
     assert all(r.errback == spider._handle_error for r in requests)
 
 
