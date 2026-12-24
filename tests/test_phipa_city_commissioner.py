@@ -22,6 +22,10 @@ AGENDA_FILES = {
     "https://vote.phila.gov/media/Agenda_for_03_17_26.pdf": "phipa_city_commissioner_agenda_city_hall.pdf",  # noqa
 }
 TBD = {"name": "TBD", "address": ""}
+VIDEO = {
+    "href": "https://www.youtube.com/@philadelphiacitycommissioners/streams",
+    "title": "YouTube Live Page",
+}
 TIME_NOTES_TBD = "Start time not available; please check the meeting agenda."
 GOOD_AGENDA = "November 23, 2026 – 12:00 P.M.\nCity Hall\n1400 JFK Blvd.\n"
 
@@ -175,7 +179,8 @@ def test_links(roosevelt_item, city_hall_item):
         {
             "href": "https://vote.phila.gov/media/Agenda_for_11_23_26.pdf",
             "title": "Agenda",
-        }
+        },
+        VIDEO,
     ]
     assert city_hall_item["links"] == [
         {
@@ -186,6 +191,7 @@ def test_links(roosevelt_item, city_hall_item):
             "href": "https://vote.phila.gov/media/031826_MeetingTranscript.pdf",
             "title": "Transcript",
         },
+        VIDEO,
     ]
 
 
@@ -210,7 +216,7 @@ def test_no_agenda_link():
         _listing("<tr><td>Date: 01-14-27</td></tr>")
     )
     assert item["start"] == datetime(2027, 1, 14, 0, 0)
-    assert item["links"] == []
+    assert item["links"] == [VIDEO]
     assert item["location"] == TBD
     assert item["time_notes"] == TIME_NOTES_TBD
     assert item["status"] == TENTATIVE

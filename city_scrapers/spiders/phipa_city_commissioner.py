@@ -35,6 +35,7 @@ class PhipaCityCommissionerSpider(CityScrapersSpider):
     agency = "Philadelphia City Commissioners"
     timezone = "America/New_York"
     base_url = "https://vote.phila.gov/resources-data/commissioner-meetings/commissioner-meetings/"  # noqa
+    videos_url = "https://www.youtube.com/@philadelphiacitycommissioners/streams"
     recent_agendas = 3
     # Fixed time in meeting IDs, so a missing agenda time doesn't change them
     id_time = time(11, 0)
@@ -263,7 +264,7 @@ class PhipaCityCommissionerSpider(CityScrapersSpider):
                     "title": title or "Agenda",
                 }
             )
-        return links
+        return links + [{"href": self.videos_url, "title": "YouTube Live Page"}]
 
     def _parse_agenda_url(self, links):
         """Agenda URL, preferring an amended one."""
